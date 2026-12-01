@@ -616,3 +616,13 @@ The fixtures deliberately include SSNs with a 000 prefix, partially masked SSNs 
 A replay of the 48 target statements explains the apparent routing result. Stock Presidio covered all 48 routing fields and 16 taxpayer fields with spans labeled as bank **account** numbers. They passed the character-masking check even though their predicted type was wrong. The synthetic email addresses use the reserved `.invalid` suffix. On this fixture none of the Presidio variants masked a complete alphanumeric bank-account field, which accounts for the 0/48 complete exports.
 
 **Reproduction.** Run `CUDA_VISIBLE_DEVICES="" OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 uv run --script baselines/statement_pii/benchmark_presidio.py`. [Presidio evaluator](baselines/statement_pii/benchmark_presidio.py) · [Counts, test row IDs and request timings](baselines/statement_pii/presidio_pii_results.json) · [Paired GLiNER measurements](baselines/statement_pii/gliner_paired_results.json)
+
+## Recommended models for the next pilot
+
+**Current production deployment.** Content safety uses **Granite Guardian 3.3 8B**. PII detection uses **Microsoft Presidio**.
+
+| Use case | Recommendation | Local benchmark evidence |
+|---|---|---|
+| Text content safety | Use **Shieldstral 1.0 3B** by default. Pilot **Granite Guardian 4.1 8B** as the Granite upgrade. | On NVIDIA Aegis 2.0, Shieldstral scored **90.1% F1** and Guardian 4.1 scored **84.8%**, compared with **81.3%** for the production model, Guardian 3.3. On XSTest, Shieldstral flagged **5 of 250** safe prompts, versus 31 for each Guardian. [Text results](#shieldstral-granite-guardian-and-gemma-4) |
+| Image safety | Pilot **Shieldstral** for visible violence. Keep visual NSFW decisions in human review. | On OpenModerate, Shieldstral caught **9/11** violent images with **0/107** false flags. It missed all 12 positives on the erotic-ceramics holdout. Our Guardian 4.1 evaluation covered text only. [Image results](#2-image-content-safety) |
+| Financial PII detection and redaction | Pilot **Rules + GLiNER** (`urchade/gliner_multi_pii-v1`) in place of Presidio. | Compared with stock Presidio, fewer documents retained exposed identifiers after masking on both **Gretel Finance** (82 vs. 147 of 470) and **NVIDIA Nemotron-PII** (64 vs. 369 of 2,368). [Redaction results](#document-detection-and-redaction) |
