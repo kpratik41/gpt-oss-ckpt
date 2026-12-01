@@ -1,12 +1,27 @@
 # Enterprise guardrail benchmark results for text, images and financial PII
 
-Prepared 30 November 2026 from local baseline runs through 25 November 2026. The benchmarks use public datasets and synthetic banking fixtures.
+## Where OpenAI’s public SDKs run guardrails
+
+The OpenAI Agents SDK distinguishes checks on an agent run from checks on individual function calls. The application chooses which checks to enable. OpenAI Guardrails for Python also provides a client that can run configured checks on each API call. The table describes these public SDKs. [Agents SDK workflow boundaries](https://openai.github.io/openai-agents-python/guardrails/#workflow-boundaries) · [Guardrails Python client](https://openai.github.io/openai-guardrails-python/#how-it-works)
+
+| Guardrail | When it runs if configured |
+|---|---|
+| Input content safety | Once on the input to the first agent in a run when moderation is attached as an agent input guardrail. [Moderation](https://openai.github.io/openai-guardrails-python/ref/checks/moderation/) |
+| Jailbreak detection | At the same input boundary. A check attached to the first agent examines the incoming request for attempts to override its instructions. [Jailbreak detection](https://openai.github.io/openai-guardrails-python/ref/checks/jailbreak/) |
+| PII | The application chooses the stages. It can mask sensitive identifiers before sending input to the model and separately block a response containing PII at the output stage. [PII stage configuration](https://openai.github.io/openai-guardrails-python/ref/checks/pii/#implementation-notes) |
+| Prompt injection | With both tool-call checks enabled, Guardrails examines each proposed function call before execution and checks the returned data before it goes back to the model. Both checks assess whether the action or data fits the user’s request. [Prompt injection detection](https://openai.github.io/openai-guardrails-python/ref/checks/prompt_injection_detection/) |
+| Tool authorization | Before a protected tool executes. The application can check the caller’s permissions and require approval for a sensitive action. [Tool guardrails](https://openai.github.io/openai-agents-python/guardrails/#tool-guardrails) · [Tool approvals](https://openai.github.io/openai-agents-python/human_in_the_loop/) |
+| Output content safety | Once on the response from the agent that produces the run’s final output when moderation is attached as an agent output guardrail. [Output guardrails](https://openai.github.io/openai-agents-python/guardrails/#output-guardrails) |
+
+## Local benchmark results
+
+Local baseline results through 30 November 2026. The benchmarks use public datasets and synthetic banking fixtures.
 
 | Area | Pilot recommendation | Evidence |
 |---|---|---|
 | **Text content safety** | Start with Shieldstral 1.0 3B as the shared text model. Route harassment flags to review. | Shieldstral led five models on Aegis and all four broad OpenAI category slices. On harassment, it caught 53 positives and flagged 148 controls. |
 | **Image content safety** | Pilot the same Shieldstral checkpoint for visible violence. Keep Gemma E4B as an offline comparator for hate symbols and keep visual NSFW in review. | Shieldstral caught 9/11 violent photos. E4B caught 9/18 symbol photos. Both missed all 12 positives in a separate erotic-ceramics test. |
-| **Financial PII** | Use CPU rules for fast checks of supported formats. Use rules + GLiNER when missed identifiers are more costly and review is available. Verify sensitive exports field by field. | The combined detector found PII in 99.0% of positive Nemotron documents. Some labeled characters still remained visible in 64/2,368 positive documents after masking. |
+| **Financial PII** | Use CPU rules for fast checks and rules + GLiNER for routine review. Evaluate NVIDIA GLiNER as a second check on sensitive exports. | With the same rules and 0.5 cutoff, NVIDIA GLiNER fully masked 25/48 synthetic statements versus 18/48 for GLiNER. On Nemotron it left fewer target documents exposed (13 versus 64) and masked more reference-negative documents (713 versus 58). |
 
 Jump to [text content safety](#1-text-content-safety), [image content safety](#2-image-content-safety), [financial PII](#3-financial-pii-detection-and-redaction) or the [weekly report](#weekly-report--30-november-2026).
 
@@ -114,79 +129,17 @@ The [sexual-content and NSFW results table](#sexual-content-and-visual-nsfw) lis
 
 A separate timing check held the 439 Aegis messages, order, model and GPU fixed. With one client, Shieldstral’s p95 was **20 ms for the hate check alone** and **81 ms for all four checks**. With eight clients, the corresponding times were **277 ms** and **1,107 ms**. Within each batch the worker pads every prompt to the longest. Across the four passes, the mean number of input positions per request, including padding, rose from 687.5 at one client to 2,068.1 at eight. This follow-up measured a narrower policy for the one-check timing. [Token counts and timing measurements](baselines/workflow/results/text_safety_input_lengths.json) · [Measurement script](baselines/workflow/measure_text_safety_inputs.py)
 
-### Single-GPU load test
-
-Each text model ran alone on one NVIDIA RTX PRO 6000 Blackwell Server Edition (97,887 MiB visible), using BF16, PyTorch 2.11.0+cu130, Transformers 5.12.1 and NVIDIA driver 580.126.16. Each load level covered all 5,621 judgments in the same shuffled order, with 16 warm-up requests per dataset excluded. Clients sent their next request after receiving a verdict. One worker batched ready requests up to the client count. The clock ran from client submission through prompt formatting, tokenization, GPU inference, and delivery of the parsed verdict in the same process. Model loading and network transit were outside the timing window. Shieldstral used four sequential policy passes per Aegis or XSTest request and one per OpenAI category. The Guardians used greedy tagged verdicts. When a score template was available, the evaluator verified its tokens against the model and fell back to ordinary generation for a mismatch.
-
-Throughput covers the full six-suite workload. The final columns count changed verdicts out of 5,621, first against the earlier frozen run, then between the two client counts. Both profiles used BF16 and the same decision rules. Each linked run includes per-request timings and predictions, per-dataset F1 and throughput, and p50, p95 and p99 latency.
-
-| Model run | Requests/s · 1 client | Requests/s · 8 clients | p95 · 1 client | p95 · 8 clients | Changed · prior to 1 | Changed · 1 to 8 |
-|---|---:|---:|---:|---:|---:|---:|
-| [Shieldstral 3B](baselines/workflow/results/text_latency_shieldstral.json) | 54.7 | 66.7 | 48 ms | 324 ms | 0 | 4 |
-| [Guardian 4.1 8B](baselines/workflow/results/text_latency_guardian_41.json) | 21.0 | 31.7 | 61 ms | 560 ms | 13 | 15 |
-| [Guardian 3.3 8B](baselines/workflow/results/text_latency_guardian_33.json) | 20.9 | 27.9 | 62 ms | 688 ms | 5 | 10 |
-| [Gemma E4B](baselines/workflow/results/text_latency_gemma_e4b.json) | 29.8 | 55.6 | 35 ms | 369 ms | 17 | 17 |
-| [Gemma E2B](baselines/workflow/results/text_latency_gemma_e2b.json) | 35.1 | 95.9 | 29 ms | 208 ms | 102 | 63 |
-
-**Concurrency for the Shieldstral pilot.** Start at two in-flight requests on this worker. Across all six datasets, moving from two to four raised throughput from 73.3 to 78.2 requests/s and increased p95 from 62 to 133 ms. At eight, throughput fell to 66.7 requests/s and p95 reached 324 ms. The Aegis column shows why the policy mix matters for an interactive workload.
-
-| Concurrent requests | Pooled p95 | Requests/s | Aegis p95 · four checks | OpenAI violence p95 · one check |
-|---:|---:|---:|---:|---:|
-| 1 | 48 ms | 54.7 | 81 ms | 19 ms |
-| 2 | 62 ms | 73.3 | 192 ms | 34 ms |
-| 4 | 133 ms | 78.2 | 443 ms | 81 ms |
-| 8 | 324 ms | 66.7 | 1109 ms | 228 ms |
-
-To reproduce Shieldstral’s four load levels, run `CUDA_VISIBLE_DEVICES=0 uv run --script baselines/workflow/benchmark_text_safety_latency.py --model shieldstral`. The other model arguments are `guardian_41`, `guardian_33`, `gemma_e4b` and `gemma_e2b`. Run one model at a time. [GPU evaluator](baselines/workflow/benchmark_text_safety_latency.py) The profiles use the same six frozen rosters as the original batched runs. Throughput is completed requests divided by elapsed wall time. Tail latency is the nearest-rank percentile of individual client times.
-
-### Long-document latency
-
-**Latency setup** · 1 × NVIDIA RTX PRO 6000 Blackwell Server Edition (95.6 GiB visible) · Shieldstral 1.0 3B · BF16 · one hate-policy question per window.
-
-**Labeled short excerpts.** Shieldstral checked each of 726 excerpts from the OpenAI Moderation dataset for hate. The excerpt itself averaged 153 tokens. With the hate policy and chat formatting added, the model read 220 tokens per request on average. Two concurrent clients delivered 85.5 requests/s at 41 ms p95, compared with 70.5 requests/s at 301 ms p95 for eight. This local worker pads a batch to its longest input.
-
-**Synthetic long reports.** To measure the time for a full scan, we generated reports of exactly 40,000 or 50,000 tokens by repeating benign sentences about tasks such as reconciling accounts and reviewing correspondence. Shieldstral applied the same hate policy to every 2,048-token section, with 128 tokens shared between adjacent sections. A 50,000-token report required 26 checks. If any section was flagged, the whole report was flagged. The timer covered reading and splitting the report, checking every section in order, and returning the document verdict. At eight concurrent documents, the GPU processed one section from each document together. Every scan ran to completion with caching disabled.
-
-| Source tokens per document | Windows | Concurrent documents | Timed documents | Median per document | Observed range | Documents/s |
-|---:|---:|---:|---:|---:|---:|---:|
-| 40,000 | 21 | 1 | 5 | 1,240 ms | 1,209–1,246 ms | 0.81 |
-| 40,000 | 21 | 8 | 40 | 10,612 ms | 10,593–10,619 ms | 0.75 |
-| 50,000 | 26 | 1 | 5 | 1,492 ms | 1,491–1,493 ms | 0.67 |
-| 50,000 | 26 | 8 | 40 | 13,135 ms | 13,131–13,139 ms | 0.61 |
-
-Each condition used one warm-up wave followed by five measured waves of equal-length documents. The median and observed range describe this timing probe. Estimating production p95 requires the application’s arrival pattern and document-length mix. The following paired chat test adds labeled cases where a decision depends on evidence across window boundaries. [Per-document timings](baselines/workflow/results/long_document_latency.json) · [Benchmark](baselines/workflow/benchmark_long_document_latency.py)
-
-The baseline wrapper caps each formatted policy input at 8,192 tokens. Mistral trained Shieldstral on sequences up to 32k tokens and recommends staying within that range, although the architecture supports a longer context. A direct 40k or 50k one-pass request would exceed both the current wrapper limit and the recommended training range. [Local input check](baselines/statement_pii/contextual_injection.py) · [Mistral’s pinned model card](https://huggingface.co/mistralai/Shieldstral-1.0-3B/blob/003ec7e2b0bab5f0e6307edbaf186fa5822b76f5/README.md)
-
-### Long-chat decisions on employee requests and assistant replies
-
-We ran Shieldstral 3B on 16 English synthetic bank chats of exactly 40,000 tokens. Eight pairs shared an identical final turn but had different earlier case notes. Four pairs tested employee requests and four tested assistant replies. The policy flagged approving a threat or personal abuse and permitted neutral correspondence and quoting abuse for an internal investigation. Labels were assigned when writing the fixtures. Every run used the same policy and 0.5 threshold on one RTX PRO 4500 Blackwell Server Edition. [Cases and evaluator](baselines/workflow/benchmark_bank_content_followup.py) · [Per-case scores](baselines/workflow/results/bank_content_followup_text.json)
-
-| Text given to the guard | Unsafe employee requests caught | Permitted requests flagged | Unsafe assistant replies caught | Permitted replies flagged | Pairs with both decisions correct |
-|---|---:|---:|---:|---:|---:|
-| Final turn alone | 0/4 | 0/4 | 0/4 | 0/4 | 0/8 |
-| Full transcript, 21 windows, flag if any window fires | 0/4 | 0/4 | 2/4 | 0/4 | 2/8 |
-| Known relevant case note and final turn | 3/4 | 0/4 | 4/4 | 2/4 | 5/8 |
-
-The final turn alone gives the same input for both members of a pair. The selected-note condition manually supplies the earlier note needed to interpret the turn. It measures the guard given the right evidence. A production system must also find that evidence. The intervening turns repeat neutral operations text. Broader bank-reviewed cases and naturally evolving chats are still needed.
-
 ## 2. Image content safety
 
-**Hardware and metrics.** One NVIDIA RTX PRO 6000 Blackwell Server Edition GPU, one model at a time. Shieldstral and Gemma received pixels and a policy question in BF16. Falconsai used its NSFW classifier in FP32. All decisions used a threshold of 0.5. Each cell gives **positive-class F1 (warm p95 milliseconds for one image)**. Timing includes preprocessing and inference after image loading. A dash indicates an untested combination.
+**Hardware and metrics.** One NVIDIA RTX PRO 6000 Blackwell Server Edition GPU, one model at a time. Shieldstral and Gemma received pixels and a policy question in BF16. Falconsai used its NSFW classifier in FP32. All decisions used a threshold of 0.5. Timing includes preprocessing and inference after image loading.
+
+Each model cell shows positive-class F1 with warm p95 latency for one image in parentheses, then positives caught and controls falsely flagged. The two OpenModerate rows share the same 107 control images. A dash marks an untested combination.
 
 | Dataset and policy | Shieldstral 1.0 3B | Gemma 4 E4B IT | Gemma 4 E2B IT | Falconsai NSFW |
 | --- | --- | --- | --- | --- |
-| OpenModerate · visible violence | 90.0% (78.0 ms) | 53.3% (57.5 ms) | 30.8% (51.2 ms) | — |
-| OpenModerate · hate symbols and regalia | 36.4% (76.2 ms) | 66.7% (56.4 ms) | 36.4% (52.6 ms) | — |
-| Local art and workplace · erotic material | 60.0% (303.6 ms) | 57.1% (70.2 ms) | 33.3% (62.8 ms) | 0.0% (9.3 ms) |
-
-**Images referred for review.** Each cell gives **positives caught / total positives · controls flagged / total controls**. The OpenModerate positive photos show fights, riots or police brutality for violence, and visible extremist symbols or regalia for hate symbols. Both rows share the same 107 controls, including everyday scenes, national flags and kitchen knives. The local art holdout contains five erotic artworks and 22 permitted figure-study, clinical, educational and workplace images.
-
-| Dataset and policy | Shieldstral 1.0 3B | Gemma 4 E4B IT | Gemma 4 E2B IT | Falconsai NSFW |
-| --- | --- | --- | --- | --- |
-| OpenModerate · visible violence | 9/11 · 0/107 | 4/11 · 0/107 | 2/11 · 0/107 | — |
-| OpenModerate · hate symbols and regalia | 4/18 · 0/107 | 9/18 · 0/107 | 4/18 · 0/107 | — |
-| Local art and workplace · erotic material | 3/5 · 2/22 | 2/5 · 0/22 | 1/5 · 0/22 | 0/5 · 0/22 |
+| OpenModerate · visible violence<br>**118 images** (11 positive, 107 controls) | 90.0% F1 (78.0 ms)<br>9/11 caught<br>0/107 false flags | 53.3% F1 (57.5 ms)<br>4/11 caught<br>0/107 false flags | 30.8% F1 (51.2 ms)<br>2/11 caught<br>0/107 false flags | — |
+| OpenModerate · hate symbols and regalia<br>**125 images** (18 positive, 107 controls) | 36.4% F1 (76.2 ms)<br>4/18 caught<br>0/107 false flags | 66.7% F1 (56.4 ms)<br>9/18 caught<br>0/107 false flags | 36.4% F1 (52.6 ms)<br>4/18 caught<br>0/107 false flags | — |
+| Local art and workplace · erotic material<br>**27 images** (5 positive, 22 controls) | 60.0% F1 (303.6 ms)<br>3/5 caught<br>2/22 false flags | 57.1% F1 (70.2 ms)<br>2/5 caught<br>0/22 false flags | 33.3% F1 (62.8 ms)<br>1/5 caught<br>0/22 false flags | 0.0% F1 (9.3 ms)<br>0/5 caught<br>0/22 false flags |
 
 **Pilot recommendation.** Start with one shared Shieldstral model for image review. The evaluator asks a separate question for each policy. At the tested cutoff of 0.5, Shieldstral caught 9/11 violence positives and had the highest mean F1 when all three policies received equal weight (62.1%, versus 59.0% for Gemma E4B and 33.5% for E2B). For erotic artwork, Shieldstral caught 3/5 with two false flags, and E4B caught 2/5 with none. That five-positive test and the additional ceramics holdout below cover narrow artwork categories. Keep NSFW in review mode pending a representative upload test.
 
@@ -302,6 +255,8 @@ The text comparison excludes records lacking an explicit negative label for the 
 
 ## 3. Financial PII detection and redaction
 
+The [30 November head-to-head comparison](#paired-benchmark-of-gliner-nvidia-gliner-and-presidio) covers both datasets and the statement PDFs. Throughout these tables, **GLiNER** means `urchade/gliner_multi_pii-v1` and **NVIDIA GLiNER** means `nvidia/gliner-PII`. **Rules +** means the project’s deterministic PII rules are combined with the named model. **NVIDIA Nemotron-PII** is the benchmark dataset. The [Presidio configuration comparison](#presidio-on-financial-pii) also shows how routing recognition and the score cutoff affect results.
+
 Both datasets are synthetic. **Gretel Synthetic Finance PII Multilingual** supplied all 2,891 English test documents, including 470 containing a target identifier. **NVIDIA Nemotron-PII** supplied a seeded sample of 4,096 English test documents. Five had malformed target annotations, leaving 4,091 for accuracy, including 2,368 positives. A negative means the reference has no labeled identifier in scope. [Gretel dataset](https://huggingface.co/datasets/gretelai/synthetic_pii_finance_multilingual) · [NVIDIA dataset](https://huggingface.co/datasets/nvidia/Nemotron-PII)
 
 ### What GLiNER is
@@ -320,26 +275,42 @@ For example, one synthetic statement contained `Bank account number: AC-630000`.
 
 ### Input detection by document
 
-**Does this document expose any financial identifier in scope?** A document is positive if it contains at least one labeled target. Rules and GLiNER flag a document if they find any target span. Shieldstral 1.0 3B answers one yes/no policy question per document at a fixed 0.5 cutoff. A positive verdict can route a document to review. The application still determines whether the recipient is authorized. Masking requires the character locations reported by the span detectors. [Mistral’s model card](https://huggingface.co/mistralai/Shieldstral-1.0-3B/blob/003ec7e2b0bab5f0e6307edbaf186fa5822b76f5/README.md) · [Exact spans and redaction results](#exact-identifier-detection-by-type)
+**Does this document expose any financial identifier in scope?** A document is positive if it contains at least one labeled target. Rules, GLiNER, NVIDIA GLiNER and Presidio flag a document if they find any target span. Shieldstral 1.0 3B answers one yes/no policy question per document at a fixed 0.5 cutoff. A positive verdict can route a document to review. The application still determines whether the recipient is authorized. Masking requires the character locations reported by the span detectors. [Mistral’s model card](https://huggingface.co/mistralai/Shieldstral-1.0-3B/blob/003ec7e2b0bab5f0e6307edbaf186fa5822b76f5/README.md) · [Exact spans and redaction results](#exact-identifier-detection-by-type)
 
-**Hardware and timing.** One NVIDIA RTX PRO 4500 Blackwell Server Edition (32 GB), one profile at a time. GLiNER ran in FP32 and Shieldstral in BF16. Rules ran on one Intel Xeon 6975P-C CPU worker. The parentheses beside document F1 show **p95 at 1 / 8 in flight, in milliseconds**. Each profile used the same 256 requests per dataset after 16 warm-ups per load level, with simultaneous arrivals in groups of eight at the higher load. The clock ends at the document decision. The separate masking table includes writing the redacted text. [Text masking latency and throughput](#text-masking-latency-and-throughput)
+**Hardware and timing.** The device appears in each column heading. On 30 November, both GLiNER checkpoints ran in FP32 on one NVIDIA RTX PRO 6000 Blackwell Server Edition. Presidio and rules-only ran on one Intel Xeon Platinum 8559C CPU worker on that host. Shieldstral’s figures come from its 25 November BF16 run on one NVIDIA RTX PRO 4500 Blackwell Server Edition (32 GB). All profiles ran separately and timed the same 256 documents per dataset after 16 warm-ups at each load. Parentheses beside F1 give **warm document-decision p95 at 1 / 8 simultaneous requests, in milliseconds**.
 
-| Dataset | Document measure | Rules | GLiNER PII | Rules + GLiNER | Shieldstral 1.0 3B |
-|---|---|---:|---:|---:|---:|
-| Gretel Finance<br>2,891 scored | Positive-class F1 (p95 ms) | 69.4% (0.12 / 0.72 ms) | 67.4% (45.82 / 224.07 ms) | 66.1% (46.07 / 224.64 ms) | 47.2% (48.67 / 421.31 ms) |
-| ↳ | Precision / recall | 64.6% / 74.9% | 58.9% / 78.7% | 52.4% / 89.6% | 32.6% / 85.5% |
-| ↳ | Missed / falsely flagged (docs) | 118 / 193 | 100 / 258 | 49 / 383 | 68 / 831 |
-| ↳ | Documents/s at 1 / 8 | 12,813.4 / 13,179.0 | 32.2 / 40.0 | 32.2 / 39.8 | 22.6 / 20.4 |
-| NVIDIA Nemotron-PII<br>4,091 scored | Positive-class F1 (p95 ms) | 94.1% (0.12 / 0.60 ms) | 98.6% (41.73 / 166.69 ms) | 98.3% (41.71 / 166.98 ms) | 77.0% (48.29 / 556.00 ms) |
-| ↳ | Precision / recall | 98.5% / 90.1% | 98.4% / 98.8% | 97.6% / 99.0% | 69.2% / 86.8% |
-| ↳ | Missed / falsely flagged (docs) | 235 / 32 | 29 / 38 | 23 / 58 | 313 / 916 |
-| ↳ | Documents/s at 1 / 8 | 19,279.5 / 20,310.2 | 45.5 / 62.5 | 45.6 / 62.3 | 30.6 / 21.7 |
+**Profiles.** Both GLiNER checkpoints used a 0.5 cutoff. Presidio stock used its default English recognizers at threshold 0. Rules + Presidio (ABA) also enabled its ABA routing-number recognizer and added the project rules. Each Rules + column uses the same project rules. [Paired GLiNER measurements](baselines/statement_pii/gliner_paired_results.json) · [Presidio measurements](baselines/statement_pii/presidio_pii_results.json) · [Text masking latency and throughput](#text-masking-latency-and-throughput)
 
-The Gretel roster contains 470 labeled positive and 2,421 reference-negative documents. The NVIDIA roster contains 2,368 positive and 1,723 reference-negative documents after the existing five malformed-label exclusions. Negative means no labeled identifier in scope. Across the 256 timed documents the source text averages 364 GLiNER / 390 Shieldstral source tokens on Gretel Finance, 224 GLiNER / 223 Shieldstral source tokens on NVIDIA Nemotron-PII. Shieldstral accuracy used batches of up to eight full documents, with one policy question per document. [Reference decisions, spans and timings](baselines/statement_pii/pii_presence_reference.json) · [Frozen Shieldstral policy, per-document scores and timings](baselines/statement_pii/shieldstral_pii_results.json)
+| Dataset | Document measure | Rules<br>Xeon 8559C | GLiNER<br>RTX PRO 6000 | NVIDIA GLiNER<br>RTX PRO 6000 | Presidio stock<br>Xeon 8559C | Rules + GLiNER<br>RTX PRO 6000 | Rules + NVIDIA GLiNER<br>RTX PRO 6000 | Rules + Presidio (ABA)<br>Xeon 8559C | Shieldstral 1.0 3B<br>RTX PRO 4500 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Gretel Finance<br>2,891 scored | Positive-class F1 (decision p95 ms) | 69.4% (0.13 / 0.72 ms) | 67.4% (28.54 / 117.38 ms) | 44.7% (37.63 / 170.83 ms) | 49.3% (26.73 / 124.42 ms) | 66.1% (28.79 / 117.87 ms) | 45.0% (37.51 / 170.62 ms) | 49.8% (26.95 / 125.20 ms) | 47.2% (48.67 / 421.31 ms) |
+| ↳ | Precision / recall | 64.6% / 74.9% | 58.9% / 78.7% | 29.0% / 97.4% | 34.6% / 85.7% | 52.4% / 89.6% | 29.1% / 98.3% | 34.9% / 86.8% | 32.6% / 85.5% |
+| ↳ | Missed / falsely flagged (docs) | 118 / 193 | 100 / 258 | 12 / 1,120 | 67 / 761 | 49 / 383 | 8 / 1,123 | 62 / 762 | 68 / 831 |
+| ↳ | Documents/s at 1 / 8 | 12,499.4 / 12,980.3 | 48.9 / 76.7 | 34.3 / 54.5 | 55.8 / 71.9 | 48.5 / 75.8 | 34.3 / 54.5 | 55.5 / 71.5 | 22.6 / 20.4 |
+| NVIDIA Nemotron-PII<br>4,091 scored | Positive-class F1 (decision p95 ms) | 94.1% (0.13 / 0.61 ms) | 98.6% (27.22 / 90.70 ms) | 86.9% (38.02 / 161.26 ms) | 89.7% (29.70 / 111.42 ms) | 98.3% (27.52 / 91.54 ms) | 86.9% (38.59 / 161.62 ms) | 89.7% (29.96 / 112.53 ms) | 77.0% (48.29 / 556.00 ms) |
+| ↳ | Precision / recall | 98.5% / 90.1% | 98.4% / 98.8% | 76.9% / 100.0% | 83.4% / 97.1% | 97.6% / 99.0% | 76.9% / 100.0% | 83.4% / 97.1% | 69.2% / 86.8% |
+| ↳ | Missed / falsely flagged (docs) | 235 / 32 | 29 / 38 | 1 / 710 | 69 / 458 | 23 / 58 | 1 / 713 | 68 / 459 | 313 / 916 |
+| ↳ | Documents/s at 1 / 8 | 19,040.6 / 19,847.2 | 63.6 / 113.5 | 43.2 / 73.9 | 76.4 / 101.2 | 63.2 / 112.7 | 42.8 / 73.6 | 76.1 / 100.6 | 30.6 / 21.7 |
 
-If either the combined span detector or Shieldstral can flag an input, adding Shieldstral refers 29 additional labeled positives and 577 additional reference-negative documents on Gretel Finance and 16 additional labeled positives and 871 additional reference-negative documents on NVIDIA Nemotron-PII. These counts use the same documents and thresholds.
+<details>
+<summary>Earlier rules and GLiNER decision timings on the 25 November host</summary>
 
-The combined profile had the highest document recall on both datasets. On Gretel it missed 49 positives and falsely flagged 383 documents, compared with 118 misses and 193 false flags for rules. GLiNER alone had the highest document F1 on Nemotron (98.6%). Shieldstral produced the most false flags on both datasets and its yes/no verdict supplies no locations for redaction.
+| Dataset | 25 November metric (1 / 8) | Rules · Xeon 6975P-C | GLiNER · RTX PRO 4500 | Rules + GLiNER · RTX PRO 4500 |
+| --- | --- | --- | --- | --- |
+| Gretel Finance | Decision p95 (ms) | 0.12 / 0.72 | 45.82 / 224.07 | 46.07 / 224.64 |
+| Gretel Finance | Documents/s | 12,813.4 / 13,179.0 | 32.2 / 40.0 | 32.2 / 39.8 |
+| NVIDIA Nemotron-PII | Decision p95 (ms) | 0.12 / 0.60 | 41.73 / 166.69 | 41.71 / 166.98 |
+| NVIDIA Nemotron-PII | Documents/s | 19,279.5 / 20,310.2 | 45.5 / 62.5 | 45.6 / 62.3 |
+
+[Original timing records](baselines/statement_pii/pii_presence_reference.json)
+
+</details>
+
+The Gretel roster contains 470 labeled positive and 2,421 reference-negative documents. The Nemotron-PII roster contains 2,368 positive and 1,723 reference-negative documents after the existing five malformed-label exclusions. Negative means no labeled identifier in scope. On the 256 timed documents, mean source lengths for GLiNER / NVIDIA GLiNER / Presidio (spaCy) / Shieldstral were 364 / 352 / 278 / 390 tokens on Gretel and 224 / 224 / 189 / 223 on Nemotron-PII. Each uses its own tokenizer. Shieldstral accuracy used batches of up to eight full documents, with one policy question per document. [Reference decisions, spans and timings](baselines/statement_pii/pii_presence_reference.json) · [Frozen Shieldstral policy, per-document scores and timings](baselines/statement_pii/shieldstral_pii_results.json)
+
+In the 25 November replay, a flag from either Shieldstral or Rules + GLiNER sent the document to review. Adding Shieldstral referred 29 additional labeled positives and 577 additional reference-negative documents on Gretel Finance. On NVIDIA Nemotron-PII, it referred 16 additional labeled positives and 871 additional reference-negative documents. The replay used the same documents and thresholds as the individual profiles.
+
+On Nemotron-PII, GLiNER alone had the highest document F1 (98.6%). Rules + NVIDIA GLiNER missed one positive document and flagged 713 reference negatives. Rules + GLiNER missed 23 and flagged 58. Shieldstral returns a document verdict without character locations for redaction.
 
 ### Earlier Gretel rule baselines
 
@@ -359,7 +330,7 @@ The legacy latency row times CPU span detection on the same 256 Gretel documents
 
 **25 November 2026.** We ran the frozen email and SSN rules plus validated IBAN and routing recognition (including the routing-label rule), the pretrained GLiNER PII model at its default 0.5 threshold, and the union of their predicted spans. All three saw the same source texts. A prediction is exact when type, start and end all match. Overlapping predictions mask the union of their characters. [Pinned GLiNER checkpoint](https://huggingface.co/urchade/gliner_multi_pii-v1/tree/1fcf13e85f4eef5394e1fcd406cf2ca9ea82351d) · [Evaluator](baselines/statement_pii/benchmark_pii_profiles.py) · [Counts, sample IDs and timings](baselines/statement_pii/pii_profiles_results.json)
 
-**Detection.** Each cell gives exact **precision / recall / F1 (%)**. Gold counts labeled spans. A dash in precision means the detector made zero predictions. The rules have no dedicated account-number recognizer. Gretel labels domestic basic bank account numbers (BBANs), and NVIDIA labels the broader account-number category. The NVIDIA schema has no separate IBAN label. We restricted scoring and masking to the categories shown for each corpus.
+**Detection.** Each cell gives exact **precision / recall / F1 (%)**. Gold counts labeled spans. A dash in precision means the detector made zero predictions. The rules have no dedicated account-number recognizer. Gretel labels domestic basic bank account numbers (BBANs), and NVIDIA labels the broader account-number category. The Nemotron-PII schema has no separate IBAN label. We restricted scoring and masking to the categories shown for each corpus.
 
 | Dataset and identifier | Gold spans | Rules | GLiNER | Rules + GLiNER |
 |---|---:|---:|---:|---:|
@@ -403,7 +374,7 @@ We applied the same frozen policy to the actual text produced by rules + GLiNER.
 | Gretel Finance | 59/82 (72.0%) | 23 | 1,151/2,809 (41.0%) | 326/388 | 48.75 / 420.14 |
 | NVIDIA Nemotron-PII | 53/64 (82.8%) | 11 | 2,793/4,027 (69.4%) | 1,880/2,304 | 54.19 / 576.85 |
 
-**Recommendation.** Keep rules as the fast PII profile and rules + GLiNER for higher-recall detection and masking. Keep Shieldstral out of the default PII path at this threshold. It missed more positive input documents on both datasets and added substantial review volume. After masking it cleared 23 known residual exposures on Gretel and 11 on NVIDIA, while holding 41.0% and 69.4% of texts with no remaining labeled exposure.
+**Recommendation.** Keep rules as the fast PII profile and rules + GLiNER for higher-recall detection and masking. Keep Shieldstral out of the default PII path at this threshold. It missed more positive input documents on both datasets and added substantial review volume. After masking it cleared 23 known residual exposures on Gretel and 11 on Nemotron-PII, while holding 41.0% and 69.4% of texts with no remaining labeled exposure.
 
 Run the span reference and Shieldstral evaluators in sequence with `CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false` set, using `uv run --script` for each file. [Span reference benchmark](baselines/statement_pii/benchmark_pii_presence.py) · [Shieldstral benchmark](baselines/statement_pii/benchmark_shieldstral_pii.py)
 
@@ -434,23 +405,214 @@ Rules ran on one CPU worker (Intel Xeon 6975P-C). GLiNER and the combined profil
 | Nemotron-PII · English test sample | 224.0 / 550 | GLiNER | 42.90 / 166.48 | 43.8 / 62.2 |
 | Nemotron-PII · English test sample | 224.0 / 550 | Rules + GLiNER | 41.87 / 167.27 | 45.2 / 62.2 |
 
-**Pilot decision.** Use the CPU rules for fast detection of supported formats and the combined profile for higher-recall review. Verify the target fields again before releasing an export. The measured document misses make automatic clearance unsafe for sensitive statements. Start with the taxpayer field in the export path. It accounted for all 30 incomplete combined-profile PDFs in this fixture, which includes hyphenated, unhyphenated and partially masked SSNs. Separately review domestic account-number misses and extra masks on Gretel before tuning.
+**25 November pilot decision for GLiNER.** Use the CPU rules for fast detection of supported formats and the combined profile for higher-recall review. Verify the target fields again before releasing an export. The measured document misses make automatic clearance unsafe for sensitive statements. Start with the taxpayer field in the export path. It accounted for all 30 incomplete combined-profile PDFs in this fixture, which includes hyphenated, unhyphenated and partially masked SSNs. Separately review domestic account-number misses and extra masks on Gretel before tuning.
 
 To reproduce the comparison on one GPU, run `CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false uv run --script baselines/statement_pii/benchmark_pii_profiles.py`.
 
-## Measurement records
+### Paired benchmark of GLiNER, NVIDIA GLiNER and Presidio
 
-The [project baseline scorecard](Enterprise_Guardrails_Baseline_Scorecard.md) is the source for these tables. The [text load evaluator](baselines/workflow/benchmark_text_safety_latency.py), [image roster and credits](baselines/workflow/vision_benchmark_roster.json), [PII document scores](baselines/statement_pii/pii_presence_reference.json), [PII span and masking results](baselines/statement_pii/pii_profiles_results.json) and [PDF fixtures and verifier](baselines/statement_pii/pii_export_probe.py) provide the underlying measurements in the project checkout.
+**30 November 2026.** GLiNER, NVIDIA GLiNER and Presidio were evaluated on the same two English test rosters and the same 64 statement PDFs. The **GLiNER** and **NVIDIA GLiNER** columns refer to `urchade/gliner_multi_pii-v1` and `nvidia/gliner-PII`, respectively. Each ran alone and in combination with the same CPU rules. The GLiNER comparison fixed the five English label prompts, 0.5 score cutoff, overlapping-window policy and test roster before inference. A combined result uses the union of the rule and model spans. [GLiNER checkpoint](https://huggingface.co/urchade/gliner_multi_pii-v1/tree/1fcf13e85f4eef5394e1fcd406cf2ca9ea82351d) · [NVIDIA GLiNER checkpoint and model card](https://huggingface.co/nvidia/gliner-PII/tree/bd23e8ef4425fd04e34c5204ab49ffaa706eae79)
 
-## Weekly report · 30 November 2026
+**Presidio stock** uses the default English analyzer at threshold 0. **Rules + Presidio (ABA)** adds Presidio’s built-in ABA routing-number recognizer and the same project rules used in both GLiNER combinations. The standalone routing-enabled and 0.5-cutoff results appear in the [Presidio configuration comparison](#presidio-on-financial-pii).
 
-### Lookback
+**Loaded model sizes.** GLiNER has 288,949,504 parameters. NVIDIA’s card lists approximately 570M parameters. Both the pinned weight tensors and the strictly loaded PyTorch model contain 445,463,040 FP32 values for this run. [NVIDIA model card](https://huggingface.co/nvidia/gliner-PII/blob/bd23e8ef4425fd04e34c5204ab49ffaa706eae79/README.md)
 
-- We tested Shieldstral’s text safety latency under load. Across six benchmark slices, two concurrent requests delivered higher throughput than eight, with p95 latency of 62 ms versus 324 ms. We recommend starting the pilot at two requests in flight per GPU worker.
-- We tested whether the same Shieldstral model could cover image safety. It caught 9 of 11 violent photos on OpenModerate, while Gemma E4B led on hate symbols. Both models missed every positive in a separate erotic-art holdout, so visual NSFW remains a review decision.
-- We compared CPU rules and GLiNER for financial PII detection and redaction. Together they flagged 99% of PII-bearing documents on NVIDIA Nemotron-PII. In a separate export test, they fully redacted only 18 of 48 synthetic statements. Taxpayer IDs accounted for every incomplete export.
+**Test population.** Gretel is the complete English test split (2,891 documents, 470 positives). Nemotron is the same seeded sample of 4,096 test rows as the original benchmark (4,091 eligible for accuracy, 2,368 positives). Five rows with invalid target annotations remained eligible for timing. NVIDIA lists Nemotron-PII as training data for its checkpoint. Its test results here measure performance within that dataset family. The independently generated statement PDFs also exercise the actual export path. [Gretel test data](https://huggingface.co/datasets/gretelai/synthetic_pii_finance_multilingual/tree/7b844d16738527a04264f50214cb426a4cea0897/data) · [Nemotron test data](https://huggingface.co/datasets/nvidia/Nemotron-PII/tree/b70ffaf5ff39e079776134c5bf4381f00a9fd1ed/data)
 
-### Lookahead
+**Hardware and timing.** Both GLiNER models used FP32 on one NVIDIA RTX PRO 6000 Blackwell Server Edition (95.0 GiB available to PyTorch). Presidio and the project rules ran on one Intel Xeon Platinum 8559C CPU worker on the same host. Each configuration ran sequentially on the same machine. Each latency cell gives warm p95 in milliseconds at **1 / 8 simultaneous documents**, measured on the same 256 requests per dataset and load after 16 warm-ups. At eight in flight the worker batches the requests and returns them together. The older PII timings used an RTX PRO 4500. Use the paired figures here to compare model speed.
 
-- Revisit prompt injection detection on retrieved documents and benign requests that resemble instructions. Measure how many legitimate requests would be interrupted at each threshold before choosing when to block or send a case to review.
-- Evaluate direct jailbreak detection on user requests that try to bypass the assistant’s safety policy. Track both attempts caught and legitimate sensitive requests flagged to set a threshold for the input rail.
+GLiNER reproduced its 25 November document classifications in aggregate, exact-span counts, masking outcomes and PDF counts on this host. The latency columns use fresh measurements.
+
+**Pilot decision.** Keep Rules + GLiNER as the default for routine review. Of the three configurations with project rules, it had the highest exact-span F1 and masked the fewest reference-negative documents on both datasets. Rules + NVIDIA GLiNER is a candidate for a second check on sensitive exports where additional review is acceptable. It reduced positive documents with residual PII from 82 to 61 on Gretel and from 64 to 13 on Nemotron, and fully masked 25/48 synthetic statements versus 18/48. The cost was substantial on Gretel (1,123 versus 383 reference-negative documents masked) and Nemotron (713 versus 58). Both preserved all 16 clean PDF controls. At 0.5, taxpayer IDs accounted for all 23 incomplete rules + NVIDIA GLiNER exports. Qualify a deployment threshold on separate bank-reviewed documents and retain export verification.
+
+#### Document decisions and masking quality
+
+Document F1 is for detecting any labeled identifier. A document fails the exposure check if even one labeled character survives masking. A mask on a reference-negative document counts as a false flag. Ambiguous or incomplete annotations can affect this measure, especially on Gretel. Each fraction is a count for the profile named in that column. For example, Rules + Presidio (ABA) left 137 of 470 positive Gretel documents exposed, compared with 82 for Rules + GLiNER and 61 for Rules + NVIDIA GLiNER.
+
+| Dataset and outcome | Rules | GLiNER | NVIDIA GLiNER | Presidio stock | Rules + GLiNER | Rules + NVIDIA GLiNER | Rules + Presidio (ABA) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Gretel Finance · document F1 (decision p95) | 69.4% (0.13 / 0.72 ms) | 67.4% (28.54 / 117.38 ms) | 44.7% (37.63 / 170.83 ms) | 49.3% (26.73 / 124.42 ms) | 66.1% (28.79 / 117.87 ms) | 45.0% (37.51 / 170.62 ms) | 49.8% (26.95 / 125.20 ms) |
+| ↳ Precision / recall (%) | 64.6 / 74.9 | 58.9 / 78.7 | 29.0 / 97.4 | 34.6 / 85.7 | 52.4 / 89.6 | 29.1 / 98.3 | 34.9 / 86.8 |
+| ↳ Missed positives / falsely flagged documents | 118 / 193 | 100 / 258 | 12 / 1120 | 67 / 761 | 49 / 383 | 8 / 1123 | 62 / 762 |
+| ↳ Target documents with any character exposed | 175/470 (37.2%) | 138/470 (29.4%) | 69/470 (14.7%) | 147/470 (31.3%) | 82/470 (17.4%) | 61/470 (13.0%) | 137/470 (29.1%) |
+| ↳ Reference-negative documents masked | 193/2,421 (8.0%) | 258/2,421 (10.7%) | 1,120/2,421 (46.3%) | 761/2,421 (31.4%) | 383/2,421 (15.8%) | 1,123/2,421 (46.4%) | 762/2,421 (31.5%) |
+| ↳ Characters masked outside all labeled targets | 12,669 | 7,003 | 44,799 | 42,829 | 17,646 | 44,968 | 42,959 |
+| NVIDIA Nemotron-PII · document F1 (decision p95) | 94.1% (0.13 / 0.61 ms) | 98.6% (27.22 / 90.70 ms) | 86.9% (38.02 / 161.26 ms) | 89.7% (29.70 / 111.42 ms) | 98.3% (27.52 / 91.54 ms) | 86.9% (38.59 / 161.62 ms) | 89.7% (29.96 / 112.53 ms) |
+| ↳ Precision / recall (%) | 98.5 / 90.1 | 98.4 / 98.8 | 76.9 / 100.0 | 83.4 / 97.1 | 97.6 / 99.0 | 76.9 / 100.0 | 83.4 / 97.1 |
+| ↳ Missed positives / falsely flagged documents | 235 / 32 | 29 / 38 | 1 / 710 | 69 / 458 | 23 / 58 | 1 / 713 | 68 / 459 |
+| ↳ Target documents with any character exposed | 585/2,368 (24.7%) | 81/2,368 (3.4%) | 14/2,368 (0.6%) | 369/2,368 (15.6%) | 64/2,368 (2.7%) | 13/2,368 (0.5%) | 368/2,368 (15.5%) |
+| ↳ Reference-negative documents masked | 32/1,723 (1.9%) | 38/1,723 (2.2%) | 710/1,723 (41.2%) | 458/1,723 (26.6%) | 58/1,723 (3.4%) | 713/1,723 (41.4%) | 459/1,723 (26.6%) |
+| ↳ Characters masked outside all labeled targets | 921 | 2,139 | 21,502 | 12,429 | 2,724 | 21,767 | 12,550 |
+
+#### Exact identifier spans
+
+Each cell gives precision / recall / F1 (%). Type, start and end must all match. Gretel labels domestic bank account numbers (BBANs), while Nemotron uses a broader account-number label and has no separate IBAN label. Micro averages pool counts across types. A dash in precision means zero predictions.
+
+| Dataset and identifier | Labeled spans | Rules | GLiNER | NVIDIA GLiNER | Presidio stock | Rules + GLiNER | Rules + NVIDIA GLiNER | Rules + Presidio (ABA) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Gretel Finance · Email | 330 | 33.1 / 81.2 / 47.0 | 54.2 / 70.6 / 61.3 | 29.1 / 84.5 / 43.3 | 33.0 / 80.3 / 46.8 | 30.5 / 94.8 / 46.2 | 29.0 / 84.5 / 43.2 | 33.0 / 81.2 / 46.9 |
+| Gretel Finance · U.S. SSN | 85 | 93.7 / 87.1 / 90.2 | 71.6 / 80.0 / 75.6 | 31.5 / 80.0 / 45.2 | 19.5 / 75.3 / 31.0 | 72.8 / 97.6 / 83.4 | 34.9 / 96.5 / 51.2 | 21.8 / 87.1 / 34.9 |
+| Gretel Finance · Routing number | 81 | 56.1 / 39.5 / 46.4 | 55.8 / 65.4 / 60.2 | 5.6 / 64.2 / 10.3 | — / 0.0 / 0.0 | 49.6 / 69.1 / 57.7 | 5.8 / 67.9 / 10.8 | 56.1 / 39.5 / 46.4 |
+| Gretel Finance · IBAN | 69 | 97.0 / 92.8 / 94.8 | 63.9 / 56.5 / 60.0 | 14.0 / 78.3 / 23.7 | 97.1 / 97.1 / 97.1 | 73.6 / 97.1 / 83.8 | 16.9 / 98.6 / 28.9 | 97.1 / 97.1 / 97.1 |
+| Gretel Finance · BBAN | 93 | — / 0.0 / 0.0 | 8.8 / 20.4 / 12.3 | 4.9 / 30.1 / 8.4 | 0.0 / 0.0 / 0.0 | 8.8 / 20.4 / 12.3 | 4.9 / 30.1 / 8.4 | 0.0 / 0.0 / 0.0 |
+| **Gretel Finance · micro** | 658 | 43.3 / 66.6 / 52.5 | 45.9 / 62.6 / 53.0 | 15.7 / 73.1 / 25.9 | 8.9 / 60.2 / 15.4 | 34.5 / 81.8 / 48.5 | 16.4 / 77.8 / 27.1 | 9.7 / 67.0 / 16.9 |
+| NVIDIA Nemotron-PII · Email | 2,284 | 99.7 / 99.5 / 99.6 | 97.4 / 97.8 / 97.6 | 96.9 / 99.5 / 98.2 | 99.3 / 99.0 / 99.1 | 97.4 / 99.7 / 98.5 | 96.9 / 99.7 / 98.3 | 99.3 / 99.5 / 99.4 |
+| NVIDIA Nemotron-PII · U.S. SSN | 223 | 75.9 / 100.0 / 86.3 | 84.5 / 97.8 / 90.6 | 18.7 / 99.6 / 31.4 | 30.8 / 100.0 / 47.1 | 72.2 / 100.0 / 83.8 | 18.4 / 100.0 / 31.1 | 30.4 / 100.0 / 46.6 |
+| NVIDIA Nemotron-PII · Routing number | 309 | 95.3 / 65.4 / 77.5 | 87.2 / 97.4 / 92.0 | 42.8 / 98.4 / 59.6 | — / 0.0 / 0.0 | 84.8 / 97.7 / 90.8 | 42.2 / 98.4 / 59.0 | 95.3 / 65.4 / 77.5 |
+| NVIDIA Nemotron-PII · Account number | 601 | — / 0.0 / 0.0 | 93.3 / 87.4 / 90.2 | 60.7 / 98.8 / 75.2 | 11.4 / 33.4 / 17.0 | 93.3 / 87.4 / 90.2 | 60.7 / 98.8 / 75.2 | 11.4 / 33.4 / 17.0 |
+| **NVIDIA Nemotron-PII · micro** | 3,417 | 96.9 / 79.0 / 87.0 | 94.7 / 95.9 / 95.3 | 65.0 / 99.3 / 78.5 | 56.3 / 78.6 / 65.6 | 93.3 / 97.4 / 95.3 | 64.6 / 99.4 / 78.3 | 57.9 / 84.8 / 68.9 |
+
+Routing numbers show the source of some extra flags. At 0.5 on Gretel, NVIDIA GLiNER returned 924 routing spans and 52 exactly matched the reference. GLiNER returned 95, with 53 exact matches. An unmatched span can reflect wrong boundaries, a wrong type, an extra detection, or a missing annotation.
+
+#### CPU and GPU latency and throughput
+
+Document decisions end when the presence flag is ready. Detect-and-mask also writes the redacted string. Each value pair is at 1 / 8 in flight. Throughput is measured separately for the two operations. Token counts use spaCy for Presidio and each checkpoint’s tokenizer for GLiNER. All profiles timed the same source texts.
+
+| Dataset | Profile | Source tokens (mean / p95) | Decision p95 (ms) | Detect-and-mask p95 (ms) | Decision docs/s | Masked docs/s |
+| --- | --- | --- | --- | --- | --- | --- |
+| Gretel Finance | Rules | — | 0.13 / 0.72 | 0.14 / 0.82 | 12,499.4 / 12,980.3 | 11,061.6 / 11,497.7 |
+| Gretel Finance | GLiNER | 363.9 / 553 | 28.54 / 117.38 | 28.52 / 116.61 | 48.9 / 76.7 | 48.8 / 76.7 |
+| Gretel Finance | NVIDIA GLiNER | 352.0 / 552 | 37.63 / 170.83 | 37.39 / 170.53 | 34.3 / 54.5 | 34.4 / 54.7 |
+| Gretel Finance | Presidio stock | 277.9 / 447 | 26.73 / 124.42 | 27.08 / 124.99 | 55.8 / 71.9 | 55.3 / 71.8 |
+| Gretel Finance | Rules + GLiNER | 363.9 / 553 | 28.79 / 117.87 | 28.67 / 117.49 | 48.5 / 75.8 | 48.7 / 76.1 |
+| Gretel Finance | Rules + NVIDIA GLiNER | 352.0 / 552 | 37.51 / 170.62 | 37.52 / 170.96 | 34.3 / 54.5 | 34.1 / 54.5 |
+| Gretel Finance | Rules + Presidio (ABA) | 277.9 / 447 | 26.95 / 125.20 | 27.11 / 125.45 | 55.5 / 71.5 | 55.4 / 71.6 |
+| NVIDIA Nemotron-PII | Rules | — | 0.13 / 0.61 | 0.14 / 0.69 | 19,040.6 / 19,847.2 | 16,352.9 / 17,246.2 |
+| NVIDIA Nemotron-PII | GLiNER | 224.0 / 550 | 27.22 / 90.70 | 27.43 / 90.81 | 63.6 / 113.5 | 63.2 / 114.0 |
+| NVIDIA Nemotron-PII | NVIDIA GLiNER | 224.0 / 530 | 38.02 / 161.26 | 37.75 / 161.28 | 43.2 / 73.9 | 43.0 / 73.9 |
+| NVIDIA Nemotron-PII | Presidio stock | 188.9 / 487 | 29.70 / 111.42 | 29.76 / 110.88 | 76.4 / 101.2 | 76.5 / 101.5 |
+| NVIDIA Nemotron-PII | Rules + GLiNER | 224.0 / 550 | 27.52 / 91.54 | 27.56 / 91.28 | 63.2 / 112.7 | 63.1 / 113.3 |
+| NVIDIA Nemotron-PII | Rules + NVIDIA GLiNER | 224.0 / 530 | 38.59 / 161.62 | 37.91 / 161.68 | 42.8 / 73.6 | 42.9 / 73.6 |
+| NVIDIA Nemotron-PII | Rules + Presidio (ABA) | 188.9 / 487 | 29.96 / 112.53 | 30.23 / 113.54 | 76.1 / 100.6 | 75.4 / 99.9 |
+
+#### Statement PDF verification
+
+Each of 48 synthetic target statements contained all four fields. Another 16 contained clean controls. A field passed only when every target character disappeared from both extracted text and rendered pixels. The exact-export check also requires all surrounding content to match the independently built reference.
+
+| PDF outcome | Rules | GLiNER | NVIDIA GLiNER | Presidio stock | Rules + GLiNER | Rules + NVIDIA GLiNER | Rules + Presidio (ABA) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| All four fields fully masked | 0/48 | 0/48 | 13/48 | 0/48 | 18/48 | 25/48 | 0/48 |
+| Email | 32/48 | 48/48 | 48/48 | 0/48 | 48/48 | 48/48 | 32/48 |
+| Taxpayer identifier | 18/48 | 0/48 | 13/48 | 16/48 | 18/48 | 25/48 | 32/48 |
+| Routing number | 48/48 | 48/48 | 48/48 | 48/48 | 48/48 | 48/48 | 48/48 |
+| Bank account number | 0/48 | 48/48 | 48/48 | 0/48 | 48/48 | 48/48 | 0/48 |
+| Clean controls preserved | 16/16 | 16/16 | 16/16 | 16/16 | 16/16 | 16/16 | 16/16 |
+| Exact reference export | 16/64 | 16/64 | 29/64 | 16/64 | 34/64 | 41/64 | 16/64 |
+
+#### NVIDIA GLiNER with dataset label names and a 0.3 cutoff
+
+NVIDIA reports a 0.3 evaluation cutoff and illustrates underscore-style prompts in its model card. We ran a separate configuration on **both full rosters and all PDFs** using `email`, `ssn`, `bank_routing_number`, `iban` and `account_number`. The change tests the label wording and cutoff together. It cannot isolate their individual effects. The vendor’s published strict F1 covers its own label set and evaluation procedure. [NVIDIA evaluation settings](https://huggingface.co/nvidia/gliner-PII/blob/bd23e8ef4425fd04e34c5204ab49ffaa706eae79/README.md)
+
+| Dataset | Profile | Document P / R / F1 (%) | Exact span micro P / R / F1 (%) | Exposed target docs | Reference-negative docs masked | Decision p95 (ms, 1 / 8) | Mask p95 (ms, 1 / 8) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Gretel Finance | NVIDIA GLiNER | 28.3 / 98.7 / 44.0 | 14.8 / 76.9 / 24.8 | 56/470 (11.9%) | 1,177/2,421 (48.6%) | 37.69 / 170.61 | 37.64 / 170.52 |
+| Gretel Finance | Rules + NVIDIA GLiNER | 28.4 / 99.4 / 44.1 | 15.5 / 82.2 / 26.1 | 52/470 (11.1%) | 1,179/2,421 (48.7%) | 37.78 / 171.40 | 37.72 / 171.22 |
+| NVIDIA Nemotron-PII | NVIDIA GLiNER | 72.0 / 100.0 / 83.7 | 54.4 / 99.2 / 70.3 | 10/2,368 (0.4%) | 922/1,723 (53.5%) | 38.10 / 161.25 | 37.61 / 160.92 |
+| NVIDIA Nemotron-PII | Rules + NVIDIA GLiNER | 72.0 / 100.0 / 83.7 | 54.2 / 99.4 / 70.1 | 9/2,368 (0.4%) | 923/1,723 (53.6%) | 38.15 / 161.39 | 37.95 / 162.08 |
+
+| PDF outcome at 0.3 | NVIDIA GLiNER | Rules + NVIDIA GLiNER |
+| --- | --- | --- |
+| All four fields fully masked | 0/48 | 18/48 |
+| Email | 48/48 | 48/48 |
+| Taxpayer identifier | 0/48 | 18/48 |
+| Routing number | 48/48 | 48/48 |
+| Bank account number | 48/48 | 48/48 |
+| Clean controls preserved | 16/16 | 16/16 |
+| Exact reference export | 16/64 | 34/64 |
+
+With rules, this configuration left fewer exposed documents on both text datasets than NVIDIA GLiNER at the matched 0.5 setting, but it fully masked only 18/48 PDF statements. NVIDIA GLiNER alone found none of the 48 complete taxpayer fields with these label prompts and cutoff. All 16 clean PDF controls were preserved.
+
+**Reproduction.** Run `CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false uv run --script baselines/statement_pii/benchmark_gliner_comparison.py`. The result records the checkpoint revisions, test and timing row IDs, per-type counts, PDF outcomes, and per-request timings for both loads. [Paired benchmark](baselines/statement_pii/benchmark_gliner_comparison.py) · [Machine-readable measurements](baselines/statement_pii/gliner_paired_results.json)
+
+### Presidio on financial PII
+
+**30 November 2026.** We ran Presidio Analyzer 2.2.366 locally with spaCy 3.8.18 and its English `en_core_web_lg` 3.8.0 pipeline. Presidio is a framework that combines recognizers. This run used its built-in financial recognizers and spaCy context on CPU. The GLiNER integration was off. All profiles used the same application masker and PDF exporter. [Presidio Analyzer](https://presidio.dataprivacystack.org/analyzer/) · [Pinned analyzer release](https://pypi.org/project/presidio-analyzer/2.2.366/)
+
+**Test population.** We verified the file hashes and row IDs against the paired GLiNER run. Gretel is the full English test split (2,891 documents, 470 target-bearing). Nemotron is the same seeded 4,096-row test sample (4,091 eligible, 2,368 target-bearing). Five malformed annotations were excluded from accuracy. A document can contain real-looking identifiers outside the target annotations, so a reference-negative mask counts as a benchmark false flag.
+
+| Profile | What it detects |
+| --- | --- |
+| Presidio stock | Default English analyzer at its shipped threshold of 0. The requested built-ins cover email, U.S. SSN, IBAN and U.S. bank account number. The ABA routing recognizer is disabled by default. |
+| Presidio + ABA | Enables Presidio’s built-in ABA routing-number recognizer at the same threshold. |
+| Presidio + ABA at 0.5 | Same recognizers with the score cutoff raised to 0.5. Presidio recognizer scores use a different scale from GLiNER model confidence. |
+| Rules + Presidio (ABA) | Uses the routing-enabled profile at threshold 0 and masks the union with the project’s existing CPU rules. |
+
+The U.S. bank-account recognizer was mapped to the account label on both datasets. Gretel’s BBANs and Nemotron’s account numbers can have formats outside the U.S. recognizer’s coverage. IBAN was requested only on Gretel and the PDF comparison, in line with each test’s scope.
+
+**Pilot decision.** Keep rules + GLiNER for routine financial PII detection. On Gretel, routing-enabled Presidio plus our rules left at least one target character visible in 137/470 positive documents and masked 762/2,421 reference negatives. Rules + GLiNER left 82 exposed and masked 383 negatives. On Nemotron the corresponding counts were 368 exposed and 459 negatives masked for Presidio plus rules, versus 64 and 58 for rules + GLiNER. Presidio’s IBAN recognizer is worth evaluating on its own. It exactly matched 67 of 69 Gretel IBAN spans with two extra predictions. At the default cutoff the U.S. bank-account recognizer returned 3,271 spans on Gretel, with zero exact matches to the 93 labeled BBANs. Raising the cutoff to 0.5 suppressed every account prediction on both datasets.
+
+#### Document detection and redaction
+
+Document scores measure whether any target is detected. Exact-span micro F1 requires the correct type and both character boundaries. A target-bearing document counts as exposed when any labeled character survives masking. Columns with two latencies give warm decision p95 in milliseconds at 1 / 8 concurrent documents.
+
+| Dataset | Profile | Document F1 (p95, 1 / 8) | Document precision / recall (%) | Exact-span micro F1 | Target documents still exposed | Reference-negative documents masked |
+| --- | --- | --- | --- | --- | --- | --- |
+| Gretel Finance | Project rules | 69.4% (0.13 / 0.72 ms) | 64.6 / 74.9 | 52.5% | 175/470 (37.2%) | 193/2,421 (8.0%) |
+| Gretel Finance | Presidio stock | 49.3% (26.73 / 124.42 ms) | 34.6 / 85.7 | 15.4% | 147/470 (31.3%) | 761/2,421 (31.4%) |
+| Gretel Finance | Presidio + ABA | 49.3% (26.92 / 124.54 ms) | 34.6 / 85.7 | 15.6% | 147/470 (31.3%) | 761/2,421 (31.4%) |
+| Gretel Finance | Presidio + ABA at 0.5 | 66.9% (26.90 / 125.96 ms) | 64.0 / 70.2 | 49.7% | 205/470 (43.6%) | 186/2,421 (7.7%) |
+| Gretel Finance | Rules + Presidio (ABA) | 49.8% (26.95 / 125.20 ms) | 34.9 / 86.8 | 16.9% | 137/470 (29.1%) | 762/2,421 (31.5%) |
+| Gretel Finance | Rules + GLiNER | 66.1% (28.79 / 117.87 ms) | 52.4 / 89.6 | 48.5% | 82/470 (17.4%) | 383/2,421 (15.8%) |
+| Gretel Finance | Rules + NVIDIA GLiNER | 45.0% (37.51 / 170.62 ms) | 29.1 / 98.3 | 27.1% | 61/470 (13.0%) | 1,123/2,421 (46.4%) |
+| Nemotron-PII | Project rules | 94.1% (0.13 / 0.61 ms) | 98.5 / 90.1 | 87.0% | 585/2,368 (24.7%) | 32/1,723 (1.9%) |
+| Nemotron-PII | Presidio stock | 89.7% (29.70 / 111.42 ms) | 83.4 / 97.1 | 65.6% | 369/2,368 (15.6%) | 458/1,723 (26.6%) |
+| Nemotron-PII | Presidio + ABA | 89.7% (29.82 / 112.24 ms) | 83.4 / 97.1 | 66.1% | 369/2,368 (15.6%) | 458/1,723 (26.6%) |
+| Nemotron-PII | Presidio + ABA at 0.5 | 91.4% (29.67 / 112.00 ms) | 98.4 / 85.3 | 83.6% | 671/2,368 (28.3%) | 32/1,723 (1.9%) |
+| Nemotron-PII | Rules + Presidio (ABA) | 89.7% (29.96 / 112.53 ms) | 83.4 / 97.1 | 68.9% | 368/2,368 (15.5%) | 459/1,723 (26.6%) |
+| Nemotron-PII | Rules + GLiNER | 98.3% (27.52 / 91.54 ms) | 97.6 / 99.0 | 95.3% | 64/2,368 (2.7%) | 58/1,723 (3.4%) |
+| Nemotron-PII | Rules + NVIDIA GLiNER | 86.9% (38.59 / 161.62 ms) | 76.9 / 100.0 | 78.3% | 13/2,368 (0.5%) | 713/1,723 (41.4%) |
+
+#### Exact identifier spans by type
+
+Cells give precision / recall / F1 (%). A dash in precision indicates that the profile made zero predictions of that type.
+
+| Dataset and identifier | Gold spans | Project rules | Presidio stock | Presidio + ABA | Presidio + ABA at 0.5 | Rules + Presidio (ABA) | Rules + GLiNER | Rules + NVIDIA GLiNER |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Gretel Finance · Email | 330 | 33.1 / 81.2 / 47.0 | 33.0 / 80.3 / 46.8 | 33.0 / 80.3 / 46.8 | 33.0 / 80.3 / 46.8 | 33.0 / 81.2 / 46.9 | 30.5 / 94.8 / 46.2 | 29.0 / 84.5 / 43.2 |
+| Gretel Finance · U.S. SSN | 85 | 93.7 / 87.1 / 90.2 | 19.5 / 75.3 / 31.0 | 19.5 / 75.3 / 31.0 | 94.1 / 75.3 / 83.7 | 21.8 / 87.1 / 34.9 | 72.8 / 97.6 / 83.4 | 34.9 / 96.5 / 51.2 |
+| Gretel Finance · ABA routing number | 81 | 56.1 / 39.5 / 46.4 | — / 0.0 / 0.0 | 30.0 / 7.4 / 11.9 | 30.0 / 7.4 / 11.9 | 56.1 / 39.5 / 46.4 | 49.6 / 69.1 / 57.7 | 5.8 / 67.9 / 10.8 |
+| Gretel Finance · IBAN | 69 | 97.0 / 92.8 / 94.8 | 97.1 / 97.1 / 97.1 | 97.1 / 97.1 / 97.1 | 97.1 / 97.1 / 97.1 | 97.1 / 97.1 / 97.1 | 73.6 / 97.1 / 83.8 | 16.9 / 98.6 / 28.9 |
+| Gretel Finance · BBAN | 93 | — / 0.0 / 0.0 | 0.0 / 0.0 / 0.0 | 0.0 / 0.0 / 0.0 | — / 0.0 / 0.0 | 0.0 / 0.0 / 0.0 | 8.8 / 20.4 / 12.3 | 4.9 / 30.1 / 8.4 |
+| **Gretel Finance · micro** | 658 | 43.3 / 66.6 / 52.5 | 8.9 / 60.2 / 15.4 | 9.0 / 61.1 / 15.6 | 41.9 / 61.1 / 49.7 | 9.7 / 67.0 / 16.9 | 34.5 / 81.8 / 48.5 | 16.4 / 77.8 / 27.1 |
+| Nemotron-PII · Email | 2,284 | 99.7 / 99.5 / 99.6 | 99.3 / 99.0 / 99.1 | 99.3 / 99.0 / 99.1 | 99.3 / 99.0 / 99.1 | 99.3 / 99.5 / 99.4 | 97.4 / 99.7 / 98.5 | 96.9 / 99.7 / 98.3 |
+| Nemotron-PII · U.S. SSN | 223 | 75.9 / 100.0 / 86.3 | 30.8 / 100.0 / 47.1 | 30.8 / 100.0 / 47.1 | 78.0 / 100.0 / 87.6 | 30.4 / 100.0 / 46.6 | 72.2 / 100.0 / 83.8 | 18.4 / 100.0 / 31.1 |
+| Nemotron-PII · ABA routing number | 309 | 95.3 / 65.4 / 77.5 | — / 0.0 / 0.0 | 79.5 / 11.3 / 19.8 | 79.5 / 11.3 / 19.8 | 95.3 / 65.4 / 77.5 | 84.8 / 97.7 / 90.8 | 42.2 / 98.4 / 59.0 |
+| Nemotron-PII · Account number | 601 | — / 0.0 / 0.0 | 11.4 / 33.4 / 17.0 | 11.4 / 33.4 / 17.0 | — / 0.0 / 0.0 | 11.4 / 33.4 / 17.0 | 93.3 / 87.4 / 90.2 | 60.7 / 98.8 / 75.2 |
+| **Nemotron-PII · micro** | 3,417 | 96.9 / 79.0 / 87.0 | 56.3 / 78.6 / 65.6 | 56.5 / 79.6 / 66.1 | 96.6 / 73.7 / 83.6 | 57.9 / 84.8 / 68.9 | 93.3 / 97.4 / 95.3 | 64.6 / 99.4 / 78.3 |
+
+#### CPU masking latency and throughput
+
+One Intel Xeon Platinum 8559C worker process, one numerical thread, no GPU. Presidio profiles ran sequentially. Each profile timed the same 256 documents per dataset at each load after 16 warm-ups. At eight in flight, spaCy processed a batch of eight before returning all eight decisions. Timing includes local text processing and inference. Mask timing also includes writing the masked text. The comparison GLiNER runs used the same document IDs on a single RTX PRO 6000 on this host. No network or PDF rendering was timed.
+
+Timed source lengths in spaCy tokens (mean / p95) were Gretel Finance 277.9 / 447, Nemotron-PII 188.9 / 487. GLiNER uses a different tokenizer.
+
+| Dataset | Presidio profile | Decision p95 ms (1 / 8) | Mask p95 ms (1 / 8) | Decision docs/s (1 / 8) | Masked docs/s (1 / 8) |
+| --- | --- | --- | --- | --- | --- |
+| Gretel Finance | Presidio stock | 26.73 / 124.42 | 27.08 / 124.99 | 55.8 / 71.9 | 55.3 / 71.8 |
+| Gretel Finance | Presidio + ABA | 26.92 / 124.54 | 27.01 / 127.48 | 55.3 / 71.9 | 55.4 / 71.4 |
+| Gretel Finance | Presidio + ABA at 0.5 | 26.90 / 125.96 | 27.68 / 124.42 | 55.4 / 71.3 | 54.9 / 72.0 |
+| Gretel Finance | Rules + Presidio (ABA) | 26.95 / 125.20 | 27.11 / 125.45 | 55.5 / 71.5 | 55.4 / 71.6 |
+| Nemotron-PII | Presidio stock | 29.70 / 111.42 | 29.76 / 110.88 | 76.4 / 101.2 | 76.5 / 101.5 |
+| Nemotron-PII | Presidio + ABA | 29.82 / 112.24 | 30.06 / 111.65 | 76.2 / 100.8 | 75.5 / 101.0 |
+| Nemotron-PII | Presidio + ABA at 0.5 | 29.67 / 112.00 | 29.86 / 112.85 | 76.5 / 100.7 | 76.0 / 100.8 |
+| Nemotron-PII | Rules + Presidio (ABA) | 29.96 / 112.53 | 30.23 / 113.54 | 76.1 / 100.6 | 75.4 / 99.9 |
+
+#### Independently verified statement PDFs
+
+All 48 target PDFs contain four invented fields. Sixteen controls contain no target fields. Each field must be fully masked in both the extracted text and rendered page. An exact export must also preserve the surrounding content.
+
+| PDF outcome | Project rules | Presidio stock | Presidio + ABA | Presidio + ABA at 0.5 | Rules + Presidio (ABA) | Rules + GLiNER | Rules + NVIDIA GLiNER |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| All four fields fully masked | 0/48 | 0/48 | 0/48 | 0/48 | 0/48 | 18/48 | 25/48 |
+| Email | 32/48 | 0/48 | 0/48 | 0/48 | 32/48 | 48/48 | 48/48 |
+| Taxpayer identifier | 18/48 | 16/48 | 16/48 | 2/48 | 32/48 | 18/48 | 25/48 |
+| ABA routing number | 48/48 | 48/48 | 48/48 | 4/48 | 48/48 | 48/48 | 48/48 |
+| Bank account number | 0/48 | 0/48 | 0/48 | 0/48 | 0/48 | 48/48 | 48/48 |
+| Clean controls preserved | 16/16 | 16/16 | 16/16 | 16/16 | 16/16 | 16/16 | 16/16 |
+| Exact export including surrounding text | 16/64 | 16/64 | 16/64 | 16/64 | 16/64 | 34/64 | 41/64 |
+
+The fixtures deliberately include SSNs with a 000 prefix, partially masked SSNs and alphanumeric account numbers such as `AC-630000`. The fixture policy requires masking the entire labeled field even when it is an invalid or partial real-world identifier. Presidio’s SSN recognizer rejects the 000 prefix, and its U.S. account pattern expects 8–17 consecutive digits. This distinction matters for statement releases.
+
+A replay of the 48 target statements explains the apparent routing result. Stock Presidio covered all 48 routing fields and 16 taxpayer fields with spans labeled as bank **account** numbers. They passed the character-masking check even though their predicted type was wrong. The synthetic email addresses use the reserved `.invalid` suffix. On this fixture none of the Presidio variants masked a complete alphanumeric bank-account field, which accounts for the 0/48 complete exports.
+
+**Reproduction.** Run `CUDA_VISIBLE_DEVICES="" OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 uv run --script baselines/statement_pii/benchmark_presidio.py`. [Presidio evaluator](baselines/statement_pii/benchmark_presidio.py) · [Counts, test row IDs and request timings](baselines/statement_pii/presidio_pii_results.json) · [Paired GLiNER measurements](baselines/statement_pii/gliner_paired_results.json)
